@@ -22,8 +22,8 @@ using SDI = System.Drawing.Imaging;
 [assembly: AssemblyProduct("PlayHub")]
 [assembly: AssemblyCompany("Sterben")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sterben")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace PlayHub
 {
@@ -62,8 +62,24 @@ namespace PlayHub
         private static System.Threading.Mutex instanceMutex;
 
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
+            if (args != null)
+            {
+                foreach (string arg in args)
+                {
+                    if (string.Equals(arg, "--organize-desktop", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            new MainWindow(true);
+                        }
+                        catch { }
+                        return;
+                    }
+                }
+            }
+
             bool createdNew = false;
             instanceMutex = new System.Threading.Mutex(true, @"Local\PlayHubSingleInstanceMutex", out createdNew);
             if (!createdNew)
@@ -152,6 +168,7 @@ namespace PlayHub
         public bool ShowMeta = true;
         public string BackgroundImagePath = "";
         public int BackgroundDim = 70;
+        public bool AutoOrganizeDesktop = true;
     }
 
     public class MainWindow : Window
@@ -209,6 +226,10 @@ namespace PlayHub
         private TextBlock renameTitleText;
         private ShortcutItem renameTargetItem;
 
+        private Border toastBorder;
+        private TextBlock toastText;
+        private System.Windows.Threading.DispatcherTimer toastTimer;
+
         private StackPanel contentStack;
         private TextBox searchBox;
         private TextBlock searchPlaceholder;
@@ -220,8 +241,25 @@ namespace PlayHub
         private Button btnGames;
         private Button btnLaunchers;
 
-        public MainWindow()
+        public MainWindow() : this(false)
         {
+        }
+
+        public MainWindow(bool organizeDesktopOnly)
+        {
+            InitializeStoragePaths();
+
+            if (organizeDesktopOnly)
+            {
+                LoadSettings();
+                DiscoverSteamLibraries();
+                LoadFavorites();
+                LoadCustomFolders();
+                int mg, ml, ps;
+                OrganizeDesktopShortcuts(true, out mg, out ml, out ps);
+                return;
+            }
+
             Title = "PlayHub";
             Width = 980;
             Height = 700;
@@ -232,52 +270,6 @@ namespace PlayHub
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.CanResizeWithGrip;
-
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string hubDir = System.IO.Path.Combine(appData, "PlayHub");
-            string legacyDir = System.IO.Path.Combine(appData, "GameLauncher");
-            Directory.CreateDirectory(hubDir);
-
-            // Migrate user config/favorites/stats from legacy GameLauncher dir once if needed
-            if (Directory.Exists(legacyDir))
-            {
-                string[] migFiles = new string[] { "favorites.txt", "hidden.txt", "settings.txt", "stats.txt", "aliases.txt" };
-                foreach (string mf in migFiles)
-                {
-                    string srcFile = System.IO.Path.Combine(legacyDir, mf);
-                    string dstFile = System.IO.Path.Combine(hubDir, mf);
-                    if (File.Exists(srcFile) && !File.Exists(dstFile))
-                    {
-                        try { File.Copy(srcFile, dstFile, false); } catch { }
-                    }
-                }
-            }
-
-            customShortcutsDir = System.IO.Path.Combine(hubDir, "CustomShortcuts");
-            Directory.CreateDirectory(customShortcutsDir);
-            iconCacheDir = System.IO.Path.Combine(hubDir, "iconcache");
-            coversDir = System.IO.Path.Combine(iconCacheDir, "covers");
-            Directory.CreateDirectory(iconCacheDir);
-            Directory.CreateDirectory(coversDir);
-            string cacheMarker = System.IO.Path.Combine(iconCacheDir, ".v2");
-            if (!File.Exists(cacheMarker))
-            {
-                try
-                {
-                    foreach (string oldPng in Directory.GetFiles(iconCacheDir, "*.png"))
-                    {
-                        try { File.Delete(oldPng); } catch { }
-                    }
-                    File.WriteAllText(cacheMarker, "2");
-                }
-                catch { }
-            }
-            favFilePath = System.IO.Path.Combine(hubDir, "favorites.txt");
-            hiddenFilePath = System.IO.Path.Combine(hubDir, "hidden.txt");
-            settingsFilePath = System.IO.Path.Combine(hubDir, "settings.txt");
-            statsFilePath = System.IO.Path.Combine(hubDir, "stats.txt");
-            aliasesFilePath = System.IO.Path.Combine(hubDir, "aliases.txt");
-            foldersFilePath = System.IO.Path.Combine(hubDir, "folders.txt");
 
             Closed += (s, e) => {
                 try {
@@ -349,6 +341,55 @@ namespace PlayHub
             SetupFolderWatchers();
         }
 
+        private void InitializeStoragePaths()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string hubDir = System.IO.Path.Combine(appData, "PlayHub");
+            string legacyDir = System.IO.Path.Combine(appData, "GameLauncher");
+            Directory.CreateDirectory(hubDir);
+
+            // Migrate user config/favorites/stats from legacy GameLauncher dir once if needed
+            if (Directory.Exists(legacyDir))
+            {
+                string[] migFiles = new string[] { "favorites.txt", "hidden.txt", "settings.txt", "stats.txt", "aliases.txt" };
+                foreach (string mf in migFiles)
+                {
+                    string srcFile = System.IO.Path.Combine(legacyDir, mf);
+                    string dstFile = System.IO.Path.Combine(hubDir, mf);
+                    if (File.Exists(srcFile) && !File.Exists(dstFile))
+                    {
+                        try { File.Copy(srcFile, dstFile, false); } catch { }
+                    }
+                }
+            }
+
+            customShortcutsDir = System.IO.Path.Combine(hubDir, "CustomShortcuts");
+            Directory.CreateDirectory(customShortcutsDir);
+            iconCacheDir = System.IO.Path.Combine(hubDir, "iconcache");
+            coversDir = System.IO.Path.Combine(iconCacheDir, "covers");
+            Directory.CreateDirectory(iconCacheDir);
+            Directory.CreateDirectory(coversDir);
+            string cacheMarker = System.IO.Path.Combine(iconCacheDir, ".v2");
+            if (!File.Exists(cacheMarker))
+            {
+                try
+                {
+                    foreach (string oldPng in Directory.GetFiles(iconCacheDir, "*.png"))
+                    {
+                        try { File.Delete(oldPng); } catch { }
+                    }
+                    File.WriteAllText(cacheMarker, "2");
+                }
+                catch { }
+            }
+            favFilePath = System.IO.Path.Combine(hubDir, "favorites.txt");
+            hiddenFilePath = System.IO.Path.Combine(hubDir, "hidden.txt");
+            settingsFilePath = System.IO.Path.Combine(hubDir, "settings.txt");
+            statsFilePath = System.IO.Path.Combine(hubDir, "stats.txt");
+            aliasesFilePath = System.IO.Path.Combine(hubDir, "aliases.txt");
+            foldersFilePath = System.IO.Path.Combine(hubDir, "folders.txt");
+        }
+
         private bool isAutoScanning = false;
         private string lastLibrarySignature = "";
 
@@ -390,13 +431,14 @@ namespace PlayHub
                 };
             }
 
-            SetupShortcutWatcher(gamesDir);
-            SetupShortcutWatcher(launchersDir);
-            SetupShortcutWatcher(customShortcutsDir);
+            SetupShortcutWatcher(desktop, true);
+            SetupShortcutWatcher(gamesDir, false);
+            SetupShortcutWatcher(launchersDir, false);
+            SetupShortcutWatcher(customShortcutsDir, false);
 
             foreach (string cf in customFolders)
             {
-                SetupShortcutWatcher(cf);
+                SetupShortcutWatcher(cf, false);
             }
 
             // Watch Steam appmanifest files so newly installed Steam games appear automatically
@@ -410,7 +452,7 @@ namespace PlayHub
             SetupManifestWatcher(@"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests", "*.item");
         }
 
-        private void SetupShortcutWatcher(string path)
+        private void SetupShortcutWatcher(string path, bool ignoreDeletes)
         {
             if (!Directory.Exists(path)) return;
             try
@@ -433,7 +475,10 @@ namespace PlayHub
                 };
 
                 fsw.Created += (s, e) => triggerIfShortcut(e.FullPath);
-                fsw.Deleted += (s, e) => triggerIfShortcut(e.FullPath);
+                if (!ignoreDeletes)
+                {
+                    fsw.Deleted += (s, e) => triggerIfShortcut(e.FullPath);
+                }
                 fsw.Renamed += (s, e) => triggerIfShortcut(e.FullPath);
 
                 watchers.Add(fsw);
@@ -806,6 +851,10 @@ namespace PlayHub
                         int bd;
                         if (int.TryParse(v, out bd) && bd >= 20 && bd <= 95) userSettings.BackgroundDim = bd;
                     }
+                    else if (k == "autoOrganizeDesktop")
+                    {
+                        userSettings.AutoOrganizeDesktop = !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
+                    }
                 }
             }
             catch { }
@@ -826,7 +875,8 @@ namespace PlayHub
                     "viewMode=" + userSettings.ViewMode,
                     "showMeta=" + (userSettings.ShowMeta ? "true" : "false"),
                     "bgImage=" + (userSettings.BackgroundImagePath ?? ""),
-                    "bgDim=" + userSettings.BackgroundDim
+                    "bgDim=" + userSettings.BackgroundDim,
+                    "autoOrganizeDesktop=" + (userSettings.AutoOrganizeDesktop ? "true" : "false")
                 };
                 File.WriteAllLines(settingsFilePath, lines);
             }
@@ -876,6 +926,12 @@ namespace PlayHub
 
         private void ScanItems()
         {
+            if (userSettings.AutoOrganizeDesktop)
+            {
+                int mg, ml, ps;
+                OrganizeDesktopShortcuts(false, out mg, out ml, out ps);
+            }
+
             allItems.Clear();
 
             HashSet<string> seenSteamIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1578,12 +1634,27 @@ namespace PlayHub
             return parts.Length >= 3 ? parts[2] : null;
         }
 
+        private static string CleanShortcutDisplayName(string rawName)
+        {
+            if (string.IsNullOrEmpty(rawName)) return "";
+            return rawName.Replace("T ", " ").Replace(".exe - Shortcut", "").Replace(" - Shortcut", "").Trim();
+        }
+
         private string ExtractShortcutInfo(string shortcutFilename, string cleanName, out string targetPath, out string workingFolder, out string steamAppId, out string epicAppName)
+        {
+            string rawTarget;
+            string rawUrlOrArgs;
+            return ExtractShortcutDetails(shortcutFilename, cleanName, out targetPath, out workingFolder, out steamAppId, out epicAppName, out rawTarget, out rawUrlOrArgs);
+        }
+
+        private string ExtractShortcutDetails(string shortcutFilename, string cleanName, out string targetPath, out string workingFolder, out string steamAppId, out string epicAppName, out string rawTarget, out string rawUrlOrArgs)
         {
             targetPath = null;
             workingFolder = null;
             steamAppId = null;
             epicAppName = null;
+            rawTarget = null;
+            rawUrlOrArgs = null;
             string iconFile = null;
             try
             {
@@ -1604,6 +1675,9 @@ namespace PlayHub
                                 iconFile = p;
                         }
                     }
+
+                    rawTarget = urlVal;
+                    rawUrlOrArgs = urlVal;
 
                     if (!string.IsNullOrEmpty(urlVal))
                     {
@@ -1638,7 +1712,9 @@ namespace PlayHub
                 dynamic shell = Activator.CreateInstance(shellType);
                 dynamic shortcut = shell.CreateShortcut(shortcutFilename);
                 targetPath = shortcut.TargetPath;
+                rawTarget = targetPath;
                 string args = shortcut.Arguments;
+                rawUrlOrArgs = args;
                 string workDir = shortcut.WorkingDirectory;
                 string iconLoc = shortcut.IconLocation;
 
@@ -1730,6 +1806,378 @@ namespace PlayHub
             catch { }
 
             return iconFile;
+        }
+
+        private List<string> GetEpicInstallRoots()
+        {
+            List<string> roots = new List<string>();
+            try
+            {
+                string manifestsDir = @"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+                if (!Directory.Exists(manifestsDir)) return roots;
+                foreach (string itemFile in Directory.GetFiles(manifestsDir, "*.item"))
+                {
+                    try
+                    {
+                        string text = File.ReadAllText(itemFile);
+                        Match mLoc = Regex.Match(text, @"""InstallLocation""\s*:\s*""([^""]+)""");
+                        if (mLoc.Success)
+                        {
+                            string loc = mLoc.Groups[1].Value.Replace(@"\\", @"\").TrimEnd('\\', '/');
+                            if (!string.IsNullOrEmpty(loc)) roots.Add(loc);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return roots;
+        }
+
+        private bool IsPathInsideRoot(string path, string root)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(root)) return false;
+            string p = path.Replace('/', '\\').TrimEnd('\\');
+            string r = root.Replace('/', '\\').TrimEnd('\\');
+            return p.Equals(r, StringComparison.OrdinalIgnoreCase) ||
+                   p.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool HasGameEngineMarkers(string targetExe, string workingFolder)
+        {
+            if (!string.IsNullOrEmpty(targetExe))
+            {
+                string fn = System.IO.Path.GetFileName(targetExe);
+                if (fn.EndsWith("-Win64-Shipping.exe", StringComparison.OrdinalIgnoreCase) ||
+                    fn.EndsWith("-WinGDK-Shipping.exe", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            List<string> dirsToCheck = new List<string>();
+            if (!string.IsNullOrEmpty(targetExe))
+            {
+                try
+                {
+                    string exeDir = System.IO.Path.GetDirectoryName(targetExe);
+                    if (!string.IsNullOrEmpty(exeDir) && Directory.Exists(exeDir))
+                    {
+                        dirsToCheck.Add(exeDir);
+                        string parent = System.IO.Path.GetDirectoryName(exeDir);
+                        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent) && parent.Length > 3)
+                            dirsToCheck.Add(parent);
+                    }
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(workingFolder) && Directory.Exists(workingFolder) && !dirsToCheck.Contains(workingFolder))
+            {
+                dirsToCheck.Add(workingFolder);
+            }
+
+            string[] markerDlls = new string[] {
+                "UnityPlayer.dll", "steam_api64.dll", "steam_api.dll", "steamclient64.dll",
+                "EOSSDK-Win64-Shipping.dll", "EOSSDK-Win32-Shipping.dll", "Galaxy64.dll", "Galaxy.dll",
+                "bink2w64.dll", "bink2w32.dll", "binkw32.dll", "nvngx_dlss.dll",
+                "amd_fidelityfx_dx12.dll", "libxess.dll", "fmod.dll", "fmod64.dll",
+                "fmodstudio.dll", "AkSoundEngine.dll", "XInput1_3.dll",
+                "PhysX3_x64.dll", "PhysX3Common_x64.dll", "d3dx9_43.dll"
+            };
+
+            foreach (string dir in dirsToCheck)
+            {
+                try
+                {
+                    foreach (string dll in markerDlls)
+                    {
+                        if (File.Exists(System.IO.Path.Combine(dir, dll)))
+                            return true;
+                    }
+                    if (Directory.Exists(System.IO.Path.Combine(dir, "Content\\Paks")) ||
+                        Directory.Exists(System.IO.Path.Combine(dir, "Engine\\Binaries")))
+                        return true;
+
+                    foreach (string sub in Directory.GetDirectories(dir, "*_Data", SearchOption.TopDirectoryOnly))
+                    {
+                        if (File.Exists(System.IO.Path.Combine(sub, "globalgamemanagers")) ||
+                            Directory.Exists(System.IO.Path.Combine(sub, "Managed")))
+                            return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private string ClassifyDesktopShortcut(string cleanName, string targetPath, string workingFolder, string steamAppId, string epicAppName, string rawTarget, string rawUrlOrArgs, List<string> epicRoots)
+        {
+            if (string.IsNullOrEmpty(cleanName)) return null;
+
+            string lowerName = cleanName.Trim().ToLowerInvariant();
+            if (lowerName == "playhub" || lowerName == "uninstall playhub") return null;
+            if (lowerName.StartsWith("uninstall ") || lowerName.StartsWith("remove ")) return null;
+
+            string rawLower = (rawTarget ?? "").ToLowerInvariant();
+            string resolvedLower = (targetPath ?? "").ToLowerInvariant();
+            string argsLower = (rawUrlOrArgs ?? "").ToLowerInvariant();
+            string folderLower = (workingFolder ?? "").ToLowerInvariant();
+
+            if (rawLower.EndsWith("playhub.exe") || rawLower.EndsWith("uninstall.exe") ||
+                resolvedLower.EndsWith("playhub.exe") || resolvedLower.EndsWith("uninstall.exe"))
+                return null;
+
+            // Leave standard HTTP/HTTPS web links untouched on Desktop
+            if (rawLower.StartsWith("http://") || rawLower.StartsWith("https://"))
+                return null;
+
+            // Explicit non-game desktop application exclusions
+            string rawExeName = "";
+            try { rawExeName = System.IO.Path.GetFileNameWithoutExtension(rawTarget ?? "").ToLowerInvariant(); } catch { }
+            string resExeName = "";
+            try { resExeName = System.IO.Path.GetFileNameWithoutExtension(targetPath ?? "").ToLowerInvariant(); } catch { }
+
+            string[] excludedExes = new string[] {
+                "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
+                "discord", "telegram", "whatsapp", "zoom", "teams", "ms-teams", "slack",
+                "spotify", "vlc", "obs64", "obs32", "code", "devenv", "notepad++", "notepad",
+                "winrar", "7zfm", "qbittorrent", "utorrent", "photoshop", "blender",
+                "winword", "excel", "powerpnt", "outlook", "onedrive", "explorer",
+                "nvidia app", "geforce experience", "radeonsoftware", "anydesk",
+                "teamviewer", "rustdesk", "parsec", "putty", "filezilla", "wt", "pwsh"
+            };
+            foreach (string ex in excludedExes)
+            {
+                if (rawExeName == ex || resExeName == ex) return null;
+            }
+
+            // 1. Game launch URL protocols or per-game arguments take precedence over launcher checks
+            if (!string.IsNullOrEmpty(steamAppId) || !string.IsNullOrEmpty(epicAppName))
+                return "Games";
+
+            if (argsLower.Contains("curseforge://") ||
+                argsLower.Contains("uplay://launch") ||
+                argsLower.Contains("origin://launchgame") ||
+                argsLower.Contains("origin2://game/launch") ||
+                argsLower.Contains("ea://launch") ||
+                argsLower.Contains("goggalaxy://opengameview") ||
+                argsLower.Contains("battlenet://") ||
+                argsLower.Contains("--launch-product=") ||
+                argsLower.Contains("-epicapp=") ||
+                argsLower.Contains("-rungameid"))
+                return "Games";
+
+            // 2. Known game launchers & mod managers -> Launchers
+            string[] launcherExes = new string[] {
+                "steam", "epicgameslauncher", "galaxyclient", "eadesktop", "ealauncher",
+                "origin", "ubisoftconnect", "upc", "uplay", "battle.net", "battle.net launcher",
+                "riotclientservices", "riotclientux", "xboxpcapp", "playnite.desktopapp",
+                "playnite.fullscreenapp", "heroic", "curseforge", "vortex", "modorganizer",
+                "modrinth app", "prismlauncher", "multimc", "atlauncher", "gdlauncher",
+                "minecraftlauncher", "ragemp_v", "fivem", "redm", "altv", "wgc", "lgc",
+                "hyp", "itch", "amazon games", "rockstarservice", "plariumplay",
+                "faceit", "tlauncher", "lunar client", "badlion client"
+            };
+            foreach (string le in launcherExes)
+            {
+                if (rawExeName == le || resExeName == le)
+                    return "Launchers";
+            }
+
+            if ((rawExeName == "launcherpatcher" || resExeName == "launcherpatcher") &&
+                (resolvedLower.Contains("\\rockstar games\\") || folderLower.Contains("\\rockstar games\\")))
+                return "Launchers";
+
+            string normName = NormalizeGameName(cleanName);
+            string[] launcherNormNames = new string[] {
+                "steam", "epicgameslauncher", "goggalaxy", "ea", "eaapp", "origin",
+                "ubisoftconnect", "uplay", "battlenet", "rockstargameslauncher",
+                "riotclient", "xbox", "playnite", "heroicgameslauncher", "heroic",
+                "curseforge", "vortex", "modorganizer", "modrinth", "modrinthapp",
+                "prismlauncher", "multimc", "atlauncher", "gdlauncher",
+                "minecraftlauncher", "ragemultiplayer", "fivem", "redm", "altv",
+                "novarplauncher", "amazongames", "itch", "hoyoplay",
+                "wargamingnetgamecenter", "lestagamecenter", "vkplay",
+                "tlauncher", "lunarclient", "badlionclient"
+            };
+            foreach (string ln in launcherNormNames)
+            {
+                if (normName == ln) return "Launchers";
+            }
+
+            if (lowerName.EndsWith(" rp launcher") || lowerName.EndsWith(" game launcher"))
+                return "Launchers";
+
+            // 3. Known game library folders, custom folders, favorites, or game engine markers -> Games
+            foreach (string lib in steamLibraries)
+            {
+                string common = System.IO.Path.Combine(lib, @"steamapps\common");
+                if (IsPathInsideRoot(targetPath, common) || IsPathInsideRoot(workingFolder, common))
+                    return "Games";
+            }
+
+            foreach (string er in epicRoots)
+            {
+                if (IsPathInsideRoot(targetPath, er) || IsPathInsideRoot(workingFolder, er))
+                    return "Games";
+            }
+
+            foreach (string cf in customFolders)
+            {
+                if (IsPathInsideRoot(targetPath, cf) || IsPathInsideRoot(workingFolder, cf))
+                    return "Games";
+            }
+
+            string combinedPaths = (resolvedLower + "|" + rawLower + "|" + folderLower).Replace('/', '\\');
+            string[] gamePathMarkers = new string[] {
+                "\\steamapps\\common\\", "\\gog games\\", "\\xboxgames\\",
+                "\\ubisoft game launcher\\games\\", "\\ea games\\", "\\origin games\\",
+                "\\riot games\\valorant", "\\riot games\\league of legends",
+                "\\games\\", "\\my games\\", "\\installed games\\", "\\repack\\"
+            };
+            foreach (string gm in gamePathMarkers)
+            {
+                if (combinedPaths.Contains(gm))
+                    return "Games";
+            }
+            if (combinedPaths.Contains("\\epic games\\") && !combinedPaths.Contains("\\epic games\\launcher\\"))
+                return "Games";
+
+            if (favoriteNames.Contains(cleanName))
+                return "Games";
+
+            if (HasGameEngineMarkers(targetPath, workingFolder))
+                return "Games";
+
+            return null;
+        }
+
+        private bool MoveShortcutSafely(string srcFile, string destDir, string rawTarget, string rawUrlOrArgs, ref int permissionSkipped)
+        {
+            try
+            {
+                Directory.CreateDirectory(destDir);
+                string fileName = System.IO.Path.GetFileName(srcFile);
+                string destPath = System.IO.Path.Combine(destDir, fileName);
+
+                if (!File.Exists(destPath))
+                {
+                    File.Move(srcFile, destPath);
+                    return true;
+                }
+
+                // Compare with existing destination shortcut; overwrite cleanly if pointing to the same target/URL
+                string dTarget, dWork, dSteam, dEpic, dRawTarget, dRawArgs;
+                ExtractShortcutDetails(destPath, CleanShortcutDisplayName(System.IO.Path.GetFileNameWithoutExtension(destPath)),
+                    out dTarget, out dWork, out dSteam, out dEpic, out dRawTarget, out dRawArgs);
+
+                bool sameTarget =
+                    (!string.IsNullOrEmpty(rawTarget) && string.Equals(rawTarget, dRawTarget, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(rawUrlOrArgs ?? "", dRawArgs ?? "", StringComparison.OrdinalIgnoreCase)) ||
+                    (string.IsNullOrEmpty(rawTarget) && string.IsNullOrEmpty(dRawTarget));
+
+                if (sameTarget)
+                {
+                    string tmp = destPath + ".playhubtmp";
+                    File.Copy(srcFile, tmp, true);
+                    try
+                    {
+                        File.Delete(srcFile);
+                    }
+                    catch
+                    {
+                        try { File.Delete(tmp); } catch { }
+                        throw;
+                    }
+                    try { File.Delete(destPath); } catch { }
+                    File.Move(tmp, destPath);
+                    return true;
+                }
+
+                string stem = System.IO.Path.GetFileNameWithoutExtension(srcFile);
+                string ext = System.IO.Path.GetExtension(srcFile);
+                int idx = 2;
+                string altPath = System.IO.Path.Combine(destDir, stem + " (" + idx + ")" + ext);
+                while (File.Exists(altPath) && idx < 100)
+                {
+                    idx++;
+                    altPath = System.IO.Path.Combine(destDir, stem + " (" + idx + ")" + ext);
+                }
+                File.Move(srcFile, altPath);
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                permissionSkipped++;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void OrganizeDesktopShortcuts(bool force, out int movedGames, out int movedLaunchers, out int permissionSkipped)
+        {
+            movedGames = 0;
+            movedLaunchers = 0;
+            permissionSkipped = 0;
+
+            if (!force && !userSettings.AutoOrganizeDesktop) return;
+
+            string userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            string publicDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+            string gamesDir = System.IO.Path.Combine(userDesktop, "Games");
+            string launchersDir = System.IO.Path.Combine(userDesktop, "Launchers");
+            bool hadGamesDir = Directory.Exists(gamesDir);
+            bool hadLaunchersDir = Directory.Exists(launchersDir);
+
+            List<string> epicRoots = GetEpicInstallRoots();
+            List<string> desktopRoots = new List<string>();
+            if (!string.IsNullOrEmpty(userDesktop) && Directory.Exists(userDesktop))
+                desktopRoots.Add(userDesktop);
+            if (!string.IsNullOrEmpty(publicDesktop) && Directory.Exists(publicDesktop) &&
+                !string.Equals(publicDesktop.TrimEnd('\\'), userDesktop.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                desktopRoots.Add(publicDesktop);
+
+            foreach (string root in desktopRoots)
+            {
+                List<string> shortcutFiles = new List<string>();
+                try
+                {
+                    shortcutFiles.AddRange(Directory.GetFiles(root, "*.lnk", SearchOption.TopDirectoryOnly));
+                    shortcutFiles.AddRange(Directory.GetFiles(root, "*.url", SearchOption.TopDirectoryOnly));
+                }
+                catch { continue; }
+
+                foreach (string file in shortcutFiles)
+                {
+                    try
+                    {
+                        string rawName = System.IO.Path.GetFileNameWithoutExtension(file);
+                        string cleanName = CleanShortcutDisplayName(rawName);
+                        string resolvedTarget, workingFolder, steamAppId, epicAppName, rawTarget, rawUrlOrArgs;
+                        ExtractShortcutDetails(file, cleanName, out resolvedTarget, out workingFolder, out steamAppId, out epicAppName, out rawTarget, out rawUrlOrArgs);
+
+                        string bucket = ClassifyDesktopShortcut(cleanName, resolvedTarget, workingFolder, steamAppId, epicAppName, rawTarget, rawUrlOrArgs, epicRoots);
+                        if (bucket == "Launchers")
+                        {
+                            if (MoveShortcutSafely(file, launchersDir, rawTarget, rawUrlOrArgs, ref permissionSkipped))
+                                movedLaunchers++;
+                        }
+                        else if (bucket == "Games")
+                        {
+                            if (MoveShortcutSafely(file, gamesDir, rawTarget, rawUrlOrArgs, ref permissionSkipped))
+                                movedGames++;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (watchers.Count > 0)
+            {
+                if (!hadGamesDir && Directory.Exists(gamesDir)) SetupShortcutWatcher(gamesDir, false);
+                if (!hadLaunchersDir && Directory.Exists(launchersDir)) SetupShortcutWatcher(launchersDir, false);
+            }
         }
 
         private string ResolveSteamFolder(string appId)
@@ -2304,13 +2752,79 @@ namespace PlayHub
             renameOverlay.Children.Add(renameBackdrop);
             renameOverlay.Children.Add(renameBoxCard);
 
+            toastBorder = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 22, 44),
+                Padding = new Thickness(14, 9, 14, 9),
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false
+            };
+            toastText = new TextBlock
+            {
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold
+            };
+            toastBorder.Child = toastText;
+
             rootLayer.Children.Add(bgImageControl);
             rootLayer.Children.Add(bgTintOverlay);
             rootLayer.Children.Add(mainGrid);
             rootLayer.Children.Add(settingsOverlay);
             rootLayer.Children.Add(renameOverlay);
+            rootLayer.Children.Add(toastBorder);
             rootBorder.Child = rootLayer;
             Content = rootBorder;
+        }
+
+        private void ShowToast(string message)
+        {
+            if (toastBorder == null || toastText == null) return;
+            ThemePalette tp = GetActiveTheme();
+            Color accent = GetActiveAccent();
+            toastBorder.Background = MakeBrush(tp.MenuBg);
+            toastBorder.BorderBrush = MakeBrush(accent);
+            toastText.Foreground = MakeBrush(tp.TextPrimary);
+            toastText.Text = message;
+            toastBorder.Visibility = Visibility.Visible;
+
+            if (toastTimer == null)
+            {
+                toastTimer = new System.Windows.Threading.DispatcherTimer();
+                toastTimer.Interval = TimeSpan.FromSeconds(3.8);
+                toastTimer.Tick += (s, e) =>
+                {
+                    toastTimer.Stop();
+                    if (toastBorder != null) toastBorder.Visibility = Visibility.Collapsed;
+                };
+            }
+            toastTimer.Stop();
+            toastTimer.Start();
+        }
+
+        private void OrganizeDesktopAndNotify(bool force)
+        {
+            int mg, ml, ps;
+            OrganizeDesktopShortcuts(force, out mg, out ml, out ps);
+            ScanItems();
+            ApplyThemeAndSettings();
+
+            int total = mg + ml;
+            if (total > 0)
+            {
+                ShowToast("Organized Desktop: moved " + mg + " game(s) & " + ml + " launcher(s)");
+            }
+            else if (ps > 0)
+            {
+                ShowToast("Some Public Desktop shortcuts require Admin rights to move");
+            }
+            else
+            {
+                ShowToast("Desktop is already organized");
+            }
         }
 
         private Button CreateModalBtn(string text)
@@ -2775,13 +3289,27 @@ namespace PlayHub
             layoutWrap.Children.Add(bMeta);
             settingsContent.Children.Add(layoutWrap);
 
-            // 7b. Custom Folders Management
-            AddDrawerSectionTitle("CUSTOM FOLDERS", tp);
+            // 7b. Desktop Organization & Custom Folders Management
+            AddDrawerSectionTitle("DESKTOP & CUSTOM FOLDERS", tp);
             WrapPanel folderActions = new WrapPanel();
+            Button autoOrgBtn = CreatePillOptionButton(userSettings.AutoOrganizeDesktop ? "Auto-Organize Desktop: On" : "Auto-Organize Desktop: Off", userSettings.AutoOrganizeDesktop, tp, accent);
+            autoOrgBtn.Click += (s, e) =>
+            {
+                userSettings.AutoOrganizeDesktop = !userSettings.AutoOrganizeDesktop;
+                SaveSettings();
+                if (userSettings.AutoOrganizeDesktop)
+                    OrganizeDesktopAndNotify(false);
+                else
+                    ApplyThemeAndSettings();
+            };
+            Button orgNowBtn = CreatePillOptionButton("Organize Desktop Now", false, tp, accent);
+            orgNowBtn.Click += (s, e) => OrganizeDesktopAndNotify(true);
             Button addGameDrawerBtn = CreatePillOptionButton("+ Add Game...", false, tp, accent);
             addGameDrawerBtn.Click += (s, e) => AddCustomGameDialog();
             Button addFolderDrawerBtn = CreatePillOptionButton("+ Add Folder...", false, tp, accent);
             addFolderDrawerBtn.Click += (s, e) => AddCustomFolderDialog();
+            folderActions.Children.Add(autoOrgBtn);
+            folderActions.Children.Add(orgNowBtn);
             folderActions.Children.Add(addGameDrawerBtn);
             folderActions.Children.Add(addFolderDrawerBtn);
             settingsContent.Children.Add(folderActions);
@@ -3419,8 +3947,13 @@ namespace PlayHub
             MenuItem mAddFolder = CreateThemedMenuItem("Add Folder to Scan...", FontWeights.Normal, tp);
             mAddFolder.Click += (s, e) => AddCustomFolderDialog();
 
+            MenuItem mOrganize = CreateThemedMenuItem("Organize Desktop (Games & Launchers)", FontWeights.Normal, tp);
+            mOrganize.Click += (s, e) => OrganizeDesktopAndNotify(true);
+
             menu.Items.Add(mAddGame);
             menu.Items.Add(mAddFolder);
+            menu.Items.Add(CreateThemedSeparator(tp));
+            menu.Items.Add(mOrganize);
             menu.IsOpen = true;
         }
 

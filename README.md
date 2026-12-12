@@ -4,8 +4,9 @@ PlayHub is a fast, native Windows WPF game launcher designed to organize all you
 
 ## Features
 
-- **Automatic Library Discovery & Live Watching**
+- **Automatic Library Discovery, Desktop Organizer & Live Watching**
   - Automatically scans **Steam** libraries (`libraryfolders.vdf` & `appmanifest_*.acf`) and **Epic Games** manifests.
+  - **Auto-Organize Desktop:** automatically detects game & launcher shortcuts (`.lnk` / `.url`) on your Desktop and moves them cleanly into `Desktop\Games` and `Desktop\Launchers` (leaving normal apps untouched), both during setup and in real time when new games are installed.
   - Scans `Desktop\Games`, `Desktop\Launchers`, plus your own **custom games & folders** (`+ Add`).
   - Live `FileSystemWatcher` updates the grid automatically when you install or add new games.
   - Filters out redistributables, runtimes, DLC manifests, and duplicates automatically.

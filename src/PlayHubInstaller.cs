@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("PlayHub Setup")]
 [assembly: AssemblyCompany("Sterben")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sterben")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace PlayHubInstaller
 {
@@ -61,6 +61,7 @@ namespace PlayHubInstaller
         private bool uninstallMode;
         private TextBox pathBox;
         private CheckBox chkDesktop;
+        private CheckBox chkOrganizeDesktop;
         private CheckBox chkStartMenu;
         private CheckBox chkStartup;
         private CheckBox chkLaunch;
@@ -75,7 +76,7 @@ namespace PlayHubInstaller
             uninstallMode = isUninstall;
             Title = isUninstall ? "Uninstall PlayHub" : "PlayHub Setup";
             Width = 520;
-            Height = isUninstall ? 320 : 450;
+            Height = isUninstall ? 320 : 478;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -217,7 +218,7 @@ namespace PlayHubInstaller
             });
             brand.Children.Add(new TextBlock
             {
-                Text = "  v1.2.0",
+                Text = "  v1.2.1",
                 FontSize = 12,
                 Foreground = Br("#A855F7"),
                 FontWeight = FontWeights.SemiBold,
@@ -325,11 +326,13 @@ namespace PlayHubInstaller
                 body.Children.Add(pathRow);
 
                 chkDesktop = CreateDarkCheckBox("Create Desktop shortcut", true);
+                chkOrganizeDesktop = CreateDarkCheckBox("Auto-organize Desktop games & launchers into Desktop folders", true);
                 chkStartMenu = CreateDarkCheckBox("Create Start Menu shortcuts", true);
                 chkStartup = CreateDarkCheckBox("Start PlayHub when Windows starts", false);
                 chkLaunch = CreateDarkCheckBox("Launch PlayHub after installation", true);
 
                 body.Children.Add(chkDesktop);
+                body.Children.Add(chkOrganizeDesktop);
                 body.Children.Add(chkStartMenu);
                 body.Children.Add(chkStartup);
                 body.Children.Add(chkLaunch);
@@ -499,7 +502,7 @@ namespace PlayHubInstaller
                     {
                         long kb = new FileInfo(exePath).Length / 1024 + 100;
                         uninstKey.SetValue("DisplayName", "PlayHub");
-                        uninstKey.SetValue("DisplayVersion", "1.2.0");
+                        uninstKey.SetValue("DisplayVersion", "1.2.1");
                         uninstKey.SetValue("Publisher", "Sterben");
                         uninstKey.SetValue("InstallLocation", installDir);
                         uninstKey.SetValue("DisplayIcon", icoPath);
@@ -508,6 +511,28 @@ namespace PlayHubInstaller
                         uninstKey.SetValue("NoRepair", 1, RegistryValueKind.DWord);
                         uninstKey.SetValue("EstimatedSize", (int)kb, RegistryValueKind.DWord);
                     }
+                }
+
+                bool autoOrg = (chkOrganizeDesktop != null && chkOrganizeDesktop.IsChecked == true);
+                SaveDesktopOrganizeSetting(autoOrg);
+
+                if (autoOrg)
+                {
+                    statusText.Text = "Organizing Desktop games and launchers...";
+                    progressBar.Value = 95;
+                    try
+                    {
+                        Process orgProc = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = exePath,
+                            Arguments = "--organize-desktop",
+                            WorkingDirectory = installDir,
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        });
+                        if (orgProc != null) orgProc.WaitForExit(8000);
+                    }
+                    catch { }
                 }
 
                 progressBar.Value = 100;
@@ -531,6 +556,39 @@ namespace PlayHubInstaller
                 statusText.Text = "Installation failed: " + ex.Message;
                 MessageBox.Show("Installation error:\n" + ex.Message, "PlayHub Setup");
             }
+        }
+
+        private void SaveDesktopOrganizeSetting(bool enabled)
+        {
+            try
+            {
+                string hubDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayHub");
+                Directory.CreateDirectory(hubDataDir);
+                string settingsPath = Path.Combine(hubDataDir, "settings.txt");
+                System.Collections.Generic.List<string> lines = new System.Collections.Generic.List<string>();
+                bool updated = false;
+                if (File.Exists(settingsPath))
+                {
+                    foreach (string l in File.ReadAllLines(settingsPath))
+                    {
+                        if (l.StartsWith("autoOrganizeDesktop=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            lines.Add("autoOrganizeDesktop=" + (enabled ? "true" : "false"));
+                            updated = true;
+                        }
+                        else
+                        {
+                            lines.Add(l);
+                        }
+                    }
+                }
+                if (!updated)
+                {
+                    lines.Add("autoOrganizeDesktop=" + (enabled ? "true" : "false"));
+                }
+                File.WriteAllLines(settingsPath, lines);
+            }
+            catch { }
         }
 
         private void RunUninstall()
