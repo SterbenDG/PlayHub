@@ -1,0 +1,26 @@
+# Build outputs & binaries
+release/
+bin/
+obj/
+*.exe
+*.dll
+*.pdb
+*.tmp
+*.TMP
+
+# User data & logs
+*.log
+iconcache/
+favorites.txt
+hidden.txt
+settings.txt
+stats.txt
+aliases.txt
+folders.txt
+
+# IDE & OS
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
+Desktop.ini

@@ -1,0 +1,49 @@
+# PlayHub — Lightweight Native Windows Game Launcher
+
+PlayHub is a fast, native Windows WPF game launcher designed to organize all your games and launchers (Steam, Epic Games, GOG, CurseForge, and local shortcuts) in one sleek, customizable interface — with zero bloat and zero background console windows.
+
+## Features
+
+- **Automatic Library Discovery & Live Watching**
+  - Automatically scans **Steam** libraries (`libraryfolders.vdf` & `appmanifest_*.acf`) and **Epic Games** manifests.
+  - Scans `Desktop\Games`, `Desktop\Launchers`, plus your own **custom games & folders** (`+ Add`).
+  - Live `FileSystemWatcher` updates the grid automatically when you install or add new games.
+  - Filters out redistributables, runtimes, DLC manifests, and duplicates automatically.
+- **High-Resolution Icons & Poster / Cover View**
+  - Native WPF `IconBitmapDecoder` + `128x128` executable icon extraction (zero static/noise artifacts on GOG/modern icons).
+  - Toggle between **Icons Grid** and **Posters / Covers** (automatically loads Steam `library_600x900.jpg` / `library_capsule.jpg` vertical art).
+- **Deep Customization (`⚙ Customize`)**
+  - **6 Built-in Themes:** Midnight Purple, Cyber Neon, Crimson Ember, Emerald Matrix, Oceanic Blue, Nordic Light.
+  - **Custom Accent Colors**, **Card Size** (`Compact`, `Medium`, `Large`), **Corner Style** (`Sharp`, `Rounded`, `Pill`), and **Window Transparency / Wallpaper Background**.
+  - **Sort Modes:** `A-Z`, `★ First`, `Recent`, and `Most Played`.
+- **Per-Game Controls (Right-Click Menu)**
+  - Launch / Run as Administrator
+  - Add/Remove Favorites (`★`)
+  - Smart **Show in Folder** (resolves Steam/Epic/CurseForge installation directories instead of `cmd.exe`)
+  - **Rename...**, **Change Icon...**, **Change Poster / Cover...**, **Copy Target Path**, and **Hide from Library**
+- **Keyboard Shortcuts**
+  - `Ctrl+F` — Focus search bar
+  - `Enter` — Launch the top search result
+  - `Esc` — Close customization drawer / rename dialog / clear search
+
+## Installation (Windows 10 / 11)
+
+1. Download **`PlayHub_Setup.exe`** from the [Releases](https://github.com/SterbenDG/PlayHub/releases) page.
+2. Run `PlayHub_Setup.exe` — no administrator privileges or extra runtimes required (uses built-in Windows .NET Framework 4.x).
+3. To uninstall later, use **Windows Settings → Apps → Installed apps → PlayHub** or the Start Menu **Uninstall PlayHub** shortcut.
+
+## Building from Source
+
+Requires Windows with .NET Framework 4.x (`csc.exe` included with Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Outputs:
+- `release\PlayHub.exe`
+- `release\PlayHub_Setup.exe` (single-file standalone installer)
+
+## License
+
+Licensed under the [MIT License](LICENSE). Copyright © 2026 Sterben.
