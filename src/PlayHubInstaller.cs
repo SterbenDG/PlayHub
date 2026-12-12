@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("PlayHub Setup")]
 [assembly: AssemblyCompany("Sterben")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sterben")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
 
 namespace PlayHubInstaller
 {
@@ -218,7 +218,7 @@ namespace PlayHubInstaller
             });
             brand.Children.Add(new TextBlock
             {
-                Text = "  v1.3.0",
+                Text = "  v1.3.1",
                 FontSize = 12,
                 Foreground = Br("#A855F7"),
                 FontWeight = FontWeights.SemiBold,
@@ -502,7 +502,7 @@ namespace PlayHubInstaller
                     {
                         long kb = new FileInfo(exePath).Length / 1024 + 100;
                         uninstKey.SetValue("DisplayName", "PlayHub");
-                        uninstKey.SetValue("DisplayVersion", "1.3.0");
+                        uninstKey.SetValue("DisplayVersion", "1.3.1");
                         uninstKey.SetValue("Publisher", "Sterben");
                         uninstKey.SetValue("InstallLocation", installDir);
                         uninstKey.SetValue("DisplayIcon", icoPath);

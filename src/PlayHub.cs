@@ -22,8 +22,8 @@ using SDI = System.Drawing.Imaging;
 [assembly: AssemblyProduct("PlayHub")]
 [assembly: AssemblyCompany("Sterben")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sterben")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
 
 namespace PlayHub
 {
@@ -233,7 +233,39 @@ namespace PlayHub
         private Button addBtn;
         private Button settingsBtn;
         private Button minBtn;
+        private Button maxBtn;
         private Button closeBtn;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WIN32_POINT { public int x; public int y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WIN32_MINMAXINFO
+        {
+            public WIN32_POINT ptReserved;
+            public WIN32_POINT ptMaxSize;
+            public WIN32_POINT ptMaxPosition;
+            public WIN32_POINT ptMinTrackSize;
+            public WIN32_POINT ptMaxTrackSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WIN32_RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct WIN32_MONITORINFO
+        {
+            public int cbSize;
+            public WIN32_RECT rcMonitor;
+            public WIN32_RECT rcWork;
+            public int dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref WIN32_MONITORINFO lpmi);
 
         private Grid settingsOverlay;
         private Border settingsDrawer;
@@ -305,6 +337,13 @@ namespace PlayHub
             };
             Drop += (s, e) => HandleWindowDrop(e);
 
+            SourceInitialized += (s, e) =>
+            {
+                HwndSource hs = PresentationSource.FromVisual(this) as HwndSource;
+                if (hs != null) hs.AddHook(WndProc);
+            };
+            StateChanged += (s, e) => UpdateMaximizeVisualState();
+
             Closed += (s, e) => {
                 DisposeTrayIcon();
                 try {
@@ -342,6 +381,11 @@ namespace PlayHub
                         searchBox.SelectAll();
                         e.Handled = true;
                     }
+                }
+                else if (e.Key == Key.F11)
+                {
+                    ToggleMaximizeRestore();
+                    e.Handled = true;
                 }
                 else if (e.Key == Key.Enter)
                 {
@@ -2497,8 +2541,28 @@ namespace PlayHub
             mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
 
             // 1. Header Bar
-            titleBorder = new Border();
-            titleBorder.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+            titleBorder = new Border { Background = Brushes.Transparent };
+            titleBorder.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ClickCount == 2)
+                {
+                    ToggleMaximizeRestore();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.ButtonState == MouseButtonState.Pressed)
+                {
+                    if (WindowState == WindowState.Maximized)
+                    {
+                        Point screenPos = PointToScreen(e.GetPosition(this));
+                        double fracX = e.GetPosition(this).X / Math.Max(1, ActualWidth);
+                        WindowState = WindowState.Normal;
+                        Left = screenPos.X - Width * fracX;
+                        Top = Math.Max(0, screenPos.Y - 24);
+                    }
+                    try { DragMove(); } catch { }
+                }
+            };
 
             Grid titleGrid = new Grid { Margin = new Thickness(18, 0, 12, 0) };
 
@@ -2647,9 +2711,26 @@ namespace PlayHub
                 FontSize = 16,
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                ToolTip = "Minimize"
             };
             minBtn.Click += (s, e) => WindowState = WindowState.Minimized;
+
+            maxBtn = new Button
+            {
+                Content = "\uE922",
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                Width = 36,
+                Height = 30,
+                FontSize = 10,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+                ToolTip = "Maximize (F11 / Double-click titlebar)"
+            };
+            maxBtn.Click += (s, e) => ToggleMaximizeRestore();
+            maxBtn.MouseEnter += (s, e) => maxBtn.Foreground = MakeBrush(GetActiveAccent());
+            maxBtn.MouseLeave += (s, e) => maxBtn.Foreground = MakeBrush(GetActiveTheme().TextSecondary);
 
             closeBtn = new Button
             {
@@ -2660,13 +2741,15 @@ namespace PlayHub
                 FontWeight = FontWeights.Bold,
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                ToolTip = "Close"
             };
             closeBtn.Click += (s, e) => Close();
             closeBtn.MouseEnter += (s, e) => closeBtn.Foreground = Brushes.Red;
-            closeBtn.MouseLeave += (s, e) => closeBtn.Foreground = MakeBrush(GetActiveTheme().TextMuted);
+            closeBtn.MouseLeave += (s, e) => closeBtn.Foreground = MakeBrush(GetActiveTheme().TextSecondary);
 
             windowControls.Children.Add(minBtn);
+            windowControls.Children.Add(maxBtn);
             windowControls.Children.Add(closeBtn);
 
             titleGrid.Children.Add(brandStack);
@@ -2790,14 +2873,15 @@ namespace PlayHub
 
             settingsDrawer = new Border
             {
-                Width = 330,
+                Width = 374,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 BorderThickness = new Thickness(1.5, 0, 0, 0),
-                Padding = new Thickness(18, 16, 18, 16)
+                Padding = new Thickness(18, 16, 16, 16)
             };
             ScrollViewer drawerScroll = new ScrollViewer
             {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(0, 0, 8, 0)
             };
             settingsContent = new StackPanel();
             drawerScroll.Content = settingsContent;
@@ -2961,10 +3045,88 @@ namespace PlayHub
             return b;
         }
 
+        private void ToggleMaximizeRestore()
+        {
+            WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void UpdateMaximizeVisualState()
+        {
+            bool isMax = (WindowState == WindowState.Maximized);
+            if (maxBtn != null)
+            {
+                maxBtn.Content = isMax ? "\uE923" : "\uE922";
+                maxBtn.ToolTip = isMax ? "Restore Down" : "Maximize (F11 / Double-click titlebar)";
+            }
+            if (rootBorder != null)
+            {
+                double winR = isMax ? 0 : GetWindowCornerRadius();
+                rootBorder.CornerRadius = new CornerRadius(winR);
+                rootBorder.BorderThickness = new Thickness(isMax ? 0 : 1.5);
+                if (titleBorder != null) titleBorder.CornerRadius = new CornerRadius(winR, winR, 0, 0);
+                if (footerBorder != null) footerBorder.CornerRadius = new CornerRadius(0, 0, winR, winR);
+            }
+            UpdateRootClip();
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == 0x0024) // WM_GETMINMAXINFO: keep maximized window inside Windows WorkArea (above Taskbar)
+            {
+                WIN32_MINMAXINFO mmi = (WIN32_MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(WIN32_MINMAXINFO));
+                IntPtr monitor = MonitorFromWindow(hwnd, 0x00000002 /* MONITOR_DEFAULTTONEAREST */);
+                if (monitor != IntPtr.Zero)
+                {
+                    WIN32_MONITORINFO mi = new WIN32_MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(WIN32_MONITORINFO));
+                    if (GetMonitorInfo(monitor, ref mi))
+                    {
+                        mmi.ptMaxPosition.x = Math.Abs(mi.rcWork.Left - mi.rcMonitor.Left);
+                        mmi.ptMaxPosition.y = Math.Abs(mi.rcWork.Top - mi.rcMonitor.Top);
+                        mmi.ptMaxSize.x = Math.Abs(mi.rcWork.Right - mi.rcWork.Left);
+                        mmi.ptMaxSize.y = Math.Abs(mi.rcWork.Bottom - mi.rcWork.Top);
+                    }
+                }
+                Marshal.StructureToPtr(mmi, lParam, true);
+                handled = true;
+                return IntPtr.Zero;
+            }
+            else if (msg == 0x0084 && WindowState == WindowState.Normal) // WM_NCHITTEST: 8-edge resize borders
+            {
+                try
+                {
+                    long lp = lParam.ToInt64();
+                    int screenX = (short)(lp & 0xFFFF);
+                    int screenY = (short)((lp >> 16) & 0xFFFF);
+
+                    Point pt = PointFromScreen(new Point(screenX, screenY));
+                    double grip = 6.0;
+                    double w = ActualWidth;
+                    double h = ActualHeight;
+
+                    bool left = pt.X >= 0 && pt.X <= grip;
+                    bool right = pt.X >= w - grip && pt.X <= w;
+                    bool top = pt.Y >= 0 && pt.Y <= grip;
+                    bool bottom = pt.Y >= h - grip && pt.Y <= h;
+
+                    if (top && left) { handled = true; return new IntPtr(13); }       // HTTOPLEFT
+                    if (top && right) { handled = true; return new IntPtr(14); }      // HTTOPRIGHT
+                    if (bottom && left) { handled = true; return new IntPtr(16); }    // HTBOTTOMLEFT
+                    if (bottom && right) { handled = true; return new IntPtr(17); }   // HTBOTTOMRIGHT
+                    if (left) { handled = true; return new IntPtr(10); }              // HTLEFT
+                    if (right) { handled = true; return new IntPtr(11); }             // HTRIGHT
+                    if (top) { handled = true; return new IntPtr(12); }               // HTTOP
+                    if (bottom) { handled = true; return new IntPtr(15); }            // HTBOTTOM
+                }
+                catch { }
+            }
+            return IntPtr.Zero;
+        }
+
         private void UpdateRootClip()
         {
             if (rootLayer == null || rootLayer.ActualWidth <= 0 || rootLayer.ActualHeight <= 0) return;
-            double winR = Math.Max(0, GetWindowCornerRadius() - 1);
+            double winR = (WindowState == WindowState.Maximized) ? 0 : Math.Max(0, GetWindowCornerRadius() - 1);
             RectangleGeometry geom = new RectangleGeometry(new Rect(0, 0, rootLayer.ActualWidth, rootLayer.ActualHeight), winR, winR);
             geom.Freeze();
             rootLayer.Clip = geom;
@@ -3037,9 +3199,10 @@ namespace PlayHub
             ThemePalette tp = GetActiveTheme();
             Color accent = GetActiveAccent();
             byte alpha = (byte)Math.Round(userSettings.OpacityPercent * 255.0 / 100.0);
-            double winR = GetWindowCornerRadius();
+            double winR = (WindowState == WindowState.Maximized) ? 0 : GetWindowCornerRadius();
 
             rootBorder.CornerRadius = new CornerRadius(winR);
+            rootBorder.BorderThickness = new Thickness(WindowState == WindowState.Maximized ? 0 : 1.5);
             rootBorder.Background = MakeBrush(WithAlpha(tp.WindowBg, alpha));
             rootBorder.BorderBrush = MakeBrush(tp.RootBorder);
 
@@ -3098,8 +3261,9 @@ namespace PlayHub
             settingsBtn.Background = MakeBrush(tp.CardBg);
             settingsBtn.BorderBrush = MakeBrush(tp.CardBorder);
             settingsBtn.Foreground = MakeBrush(tp.TextSecondary);
-            minBtn.Foreground = MakeBrush(tp.TextMuted);
-            closeBtn.Foreground = MakeBrush(tp.TextMuted);
+            minBtn.Foreground = MakeBrush(tp.TextSecondary);
+            if (maxBtn != null) maxBtn.Foreground = MakeBrush(tp.TextSecondary);
+            closeBtn.Foreground = MakeBrush(tp.TextSecondary);
 
             searchBorder.Background = MakeBrush(tp.InputBg);
             searchBorder.BorderBrush = MakeBrush(tp.InputBorder);
@@ -3238,9 +3402,9 @@ namespace PlayHub
 
                 Border card = new Border
                 {
-                    Width = 138,
+                    Width = 156,
                     Margin = new Thickness(0, 0, 8, 8),
-                    Padding = new Thickness(10, 8, 10, 8),
+                    Padding = new Thickness(9, 8, 9, 8),
                     CornerRadius = new CornerRadius(8),
                     Background = MakeBrush(captured.WindowBg),
                     BorderBrush = active ? MakeBrush(accent) : MakeBrush(tp.CardBorder),
@@ -3249,8 +3413,8 @@ namespace PlayHub
                 };
 
                 StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                Border dot1 = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = MakeBrush(captured.CardBg), BorderBrush = MakeBrush(captured.RootBorder), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 4, 0) };
-                Border dot2 = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = MakeBrush(captured.AccentPrimary), Margin = new Thickness(0, 0, 8, 0) };
+                Border dot1 = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = MakeBrush(captured.CardBg), BorderBrush = MakeBrush(captured.RootBorder), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 4, 0) };
+                Border dot2 = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), Background = MakeBrush(captured.AccentPrimary), Margin = new Thickness(0, 0, 7, 0) };
                 TextBlock lbl = new TextBlock
                 {
                     Text = captured.DisplayName,

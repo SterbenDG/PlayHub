@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.1 (2026-12-12)
+- Added native **Maximize / Restore** (`□` / `❐`) titlebar button, **double-click titlebar** toggle, and **F11** shortcut, respecting the Windows taskbar (`WM_GETMINMAXINFO`).
+- Added smooth **8-edge & corner window resizing** (`WM_NCHITTEST` border grips) plus drag-down-from-maximized support.
+- Widened the `⚙ Customize` drawer and Theme Preset cards so `"Midnight Purple"` and all theme labels display cleanly without text clipping.
+
 ## v1.3.0 (2026-12-12)
 - **Additional Store Auto-Discovery:** Added automatic scanning for **GOG Galaxy**, **Xbox / Game Pass PC** (`XboxGames`), **Ubisoft Connect**, **EA App / Origin**, and **Riot Games** (`VALORANT`, `League of Legends`, etc.) without needing Desktop shortcuts.
 - **Automatic Poster Cover Fetching:** In **Posters** mode, automatically discovers local game cover art and fetches missing vertical HD game posters asynchronously in the background.
