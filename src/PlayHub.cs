@@ -22,8 +22,8 @@ using SDI = System.Drawing.Imaging;
 [assembly: AssemblyProduct("PlayHub")]
 [assembly: AssemblyCompany("Sterben")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Sterben")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace PlayHub
 {
@@ -37,14 +37,20 @@ namespace PlayHub
         public string WorkingFolder { get; set; }
         public string SteamAppId { get; set; }
         public string EpicAppName { get; set; }
+        public string LaunchArgs { get; set; }
         public string SourceTag { get; set; }
         public string Category { get; set; }
         public ImageSource IconImage { get; set; }
         public ImageSource PosterImage { get; set; }
+        public Image PosterImageControl { get; set; }
+        public TextBlock PosterTitleTextBlock { get; set; }
+        public TextBlock PosterMetaTextBlock { get; set; }
         public bool PosterChecked { get; set; }
         public bool IsFavorite { get; set; }
         public int PlayCount { get; set; }
         public long LastPlayedTicks { get; set; }
+        public long PlaySeconds { get; set; }
+        public List<string> Tags { get; set; }
         public TextBlock StarTextBlock { get; set; }
     }
 
@@ -66,17 +72,23 @@ namespace PlayHub
         {
             if (args != null)
             {
-                foreach (string arg in args)
+                bool orgDesktop = false;
+                string desktopOverride = null;
+                for (int i = 0; i < args.Length; i++)
                 {
-                    if (string.Equals(arg, "--organize-desktop", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(args[i], "--organize-desktop", StringComparison.OrdinalIgnoreCase))
+                        orgDesktop = true;
+                    else if (string.Equals(args[i], "--desktop-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        desktopOverride = args[++i];
+                }
+                if (orgDesktop)
+                {
+                    try
                     {
-                        try
-                        {
-                            new MainWindow(true);
-                        }
-                        catch { }
-                        return;
+                        new MainWindow(true, desktopOverride);
                     }
+                    catch { }
+                    return;
                 }
             }
 
@@ -169,9 +181,13 @@ namespace PlayHub
         public string BackgroundImagePath = "";
         public int BackgroundDim = 70;
         public bool AutoOrganizeDesktop = true;
+        public bool ShowTrayIcon = true;
+        public bool MinimizeToTrayOnLaunch = true;
+        public bool AutoFetchCovers = true;
+        public long LastUpdateCheckTicks = 0;
     }
 
-    public class MainWindow : Window
+    public partial class MainWindow : Window
     {
         private List<ShortcutItem> allItems = new List<ShortcutItem>();
         private List<ShortcutItem> lastFilteredItems = new List<ShortcutItem>();
@@ -180,6 +196,9 @@ namespace PlayHub
         private Dictionary<string, string> aliasMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, int> playCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, long> lastPlayedMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, long> playSecondsMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private string overrideDesktopDir = null;
+        private WrapPanel tagFilterBar;
 
         private string favFilePath;
         private string hiddenFilePath;
@@ -241,12 +260,17 @@ namespace PlayHub
         private Button btnGames;
         private Button btnLaunchers;
 
-        public MainWindow() : this(false)
+        public MainWindow() : this(false, null)
         {
         }
 
-        public MainWindow(bool organizeDesktopOnly)
+        public MainWindow(bool organizeDesktopOnly) : this(organizeDesktopOnly, null)
         {
+        }
+
+        public MainWindow(bool organizeDesktopOnly, string desktopDirOverride)
+        {
+            overrideDesktopDir = desktopDirOverride;
             InitializeStoragePaths();
 
             if (organizeDesktopOnly)
@@ -270,8 +294,19 @@ namespace PlayHub
             AllowsTransparency = true;
             Background = Brushes.Transparent;
             ResizeMode = ResizeMode.CanResizeWithGrip;
+            AllowDrop = true;
+            DragOver += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                    e.Effects = DragDropEffects.Copy;
+                else
+                    e.Effects = DragDropEffects.None;
+                e.Handled = true;
+            };
+            Drop += (s, e) => HandleWindowDrop(e);
 
             Closed += (s, e) => {
+                DisposeTrayIcon();
                 try {
                     foreach (var w in watchers) { w.EnableRaisingEvents = false; w.Dispose(); }
                 } catch { }
@@ -334,11 +369,15 @@ namespace PlayHub
             LoadStats();
             LoadAliases();
             LoadCustomFolders();
+            LoadTags();
             ScanItems();
             BuildWindowUI();
+            InitializeTrayIcon();
+            RefreshTagBar();
             ApplyThemeAndSettings();
             SetFilter("All");
             SetupFolderWatchers();
+            CheckForUpdatesAsync(false);
         }
 
         private void InitializeStoragePaths()
@@ -749,6 +788,7 @@ namespace PlayHub
         {
             playCounts.Clear();
             lastPlayedMap.Clear();
+            playSecondsMap.Clear();
             if (!File.Exists(statsFilePath)) return;
             try
             {
@@ -760,12 +800,15 @@ namespace PlayHub
                         string key = p[0].Trim();
                         int cnt = 0;
                         long ticks = 0;
+                        long secs = 0;
                         int.TryParse(p[1].Trim(), out cnt);
                         long.TryParse(p[2].Trim(), out ticks);
+                        if (p.Length >= 4) long.TryParse(p[3].Trim(), out secs);
                         if (!string.IsNullOrEmpty(key))
                         {
                             playCounts[key] = cnt;
                             lastPlayedMap[key] = ticks;
+                            playSecondsMap[key] = secs;
                         }
                     }
                 }
@@ -777,11 +820,15 @@ namespace PlayHub
         {
             try
             {
+                HashSet<string> keys = new HashSet<string>(playCounts.Keys, StringComparer.OrdinalIgnoreCase);
+                foreach (string k in playSecondsMap.Keys) keys.Add(k);
                 List<string> lines = new List<string>();
-                foreach (var kvp in playCounts)
+                foreach (string k in keys)
                 {
-                    long ticks = lastPlayedMap.ContainsKey(kvp.Key) ? lastPlayedMap[kvp.Key] : 0;
-                    lines.Add(kvp.Key + "|" + kvp.Value + "|" + ticks);
+                    int cnt = playCounts.ContainsKey(k) ? playCounts[k] : 0;
+                    long ticks = lastPlayedMap.ContainsKey(k) ? lastPlayedMap[k] : 0;
+                    long secs = playSecondsMap.ContainsKey(k) ? playSecondsMap[k] : 0;
+                    lines.Add(k + "|" + cnt + "|" + ticks + "|" + secs);
                 }
                 File.WriteAllLines(statsFilePath, lines);
             }
@@ -855,6 +902,23 @@ namespace PlayHub
                     {
                         userSettings.AutoOrganizeDesktop = !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
                     }
+                    else if (k == "showTrayIcon")
+                    {
+                        userSettings.ShowTrayIcon = !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
+                    }
+                    else if (k == "minimizeToTrayOnLaunch")
+                    {
+                        userSettings.MinimizeToTrayOnLaunch = !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
+                    }
+                    else if (k == "autoFetchCovers")
+                    {
+                        userSettings.AutoFetchCovers = !string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
+                    }
+                    else if (k == "lastUpdateCheck")
+                    {
+                        long t;
+                        if (long.TryParse(v, out t)) userSettings.LastUpdateCheckTicks = t;
+                    }
                 }
             }
             catch { }
@@ -876,7 +940,11 @@ namespace PlayHub
                     "showMeta=" + (userSettings.ShowMeta ? "true" : "false"),
                     "bgImage=" + (userSettings.BackgroundImagePath ?? ""),
                     "bgDim=" + userSettings.BackgroundDim,
-                    "autoOrganizeDesktop=" + (userSettings.AutoOrganizeDesktop ? "true" : "false")
+                    "autoOrganizeDesktop=" + (userSettings.AutoOrganizeDesktop ? "true" : "false"),
+                    "showTrayIcon=" + (userSettings.ShowTrayIcon ? "true" : "false"),
+                    "minimizeToTrayOnLaunch=" + (userSettings.MinimizeToTrayOnLaunch ? "true" : "false"),
+                    "autoFetchCovers=" + (userSettings.AutoFetchCovers ? "true" : "false"),
+                    "lastUpdateCheck=" + userSettings.LastUpdateCheckTicks
                 };
                 File.WriteAllLines(settingsFilePath, lines);
             }
@@ -901,6 +969,10 @@ namespace PlayHub
             if (playCounts.TryGetValue(key, out cnt)) item.PlayCount = cnt;
             long ticks;
             if (lastPlayedMap.TryGetValue(key, out ticks)) item.LastPlayedTicks = ticks;
+            long secs;
+            if (playSecondsMap.TryGetValue(key, out secs)) item.PlaySeconds = secs;
+            List<string> tList;
+            item.Tags = itemTagsMap.TryGetValue(key, out tList) ? new List<string>(tList) : new List<string>();
         }
 
         private void LoadCustomFolders()
@@ -954,6 +1026,7 @@ namespace PlayHub
 
             ScanSteamLibraries(seenSteamIds, seenFolders, seenNames);
             ScanEpicGames(seenEpicApps, seenFolders, seenNames);
+            ScanAdditionalStores(seenFolders, seenNames);
 
             allItems.RemoveAll(it => hiddenNames.Contains(it.BaseName));
             allItems.Sort((a, b) => string.Compare(a.CleanName, b.CleanName, StringComparison.OrdinalIgnoreCase));
@@ -1226,12 +1299,13 @@ namespace PlayHub
                 if (File.Exists(customPng))
                     return LoadPosterFromFile(customPng);
 
-                if (!string.IsNullOrEmpty(item.SteamAppId))
-                {
-                    string steamPoster = FindSteamPosterPath(item.SteamAppId);
-                    if (!string.IsNullOrEmpty(steamPoster) && File.Exists(steamPoster))
-                        return LoadPosterFromFile(steamPoster);
-                }
+                string cachedJpg = System.IO.Path.Combine(coversDir, safeBase + ".jpg");
+                if (File.Exists(cachedJpg))
+                    return LoadPosterFromFile(cachedJpg);
+
+                string localCover = FindLocalGameCoverPath(item);
+                if (!string.IsNullOrEmpty(localCover) && File.Exists(localCover))
+                    return LoadPosterFromFile(localCover);
             }
             catch { }
             return null;
@@ -2026,6 +2100,12 @@ namespace PlayHub
                     return "Games";
             }
 
+            foreach (string sr in GetAdditionalStoreRoots())
+            {
+                if (IsPathInsideRoot(targetPath, sr) || IsPathInsideRoot(workingFolder, sr))
+                    return "Games";
+            }
+
             string combinedPaths = (resolvedLower + "|" + rawLower + "|" + folderLower).Replace('/', '\\');
             string[] gamePathMarkers = new string[] {
                 "\\steamapps\\common\\", "\\gog games\\", "\\xboxgames\\",
@@ -2123,7 +2203,9 @@ namespace PlayHub
 
             if (!force && !userSettings.AutoOrganizeDesktop) return;
 
-            string userDesktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            string userDesktop = !string.IsNullOrEmpty(overrideDesktopDir) && Directory.Exists(overrideDesktopDir)
+                ? overrideDesktopDir
+                : Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
             string publicDesktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
             string gamesDir = System.IO.Path.Combine(userDesktop, "Games");
             string launchersDir = System.IO.Path.Combine(userDesktop, "Launchers");
@@ -2540,6 +2622,22 @@ namespace PlayHub
             brandStack.Children.Add(addBtn);
             brandStack.Children.Add(settingsBtn);
 
+            updatePillBtn = new Button
+            {
+                Content = "Update Available",
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Padding = new Thickness(10, 4, 10, 4),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            updatePillBtn.Template = sbTpl;
+            updatePillBtn.Click += (s, e) => DownloadAndRunUpdate();
+            brandStack.Children.Add(updatePillBtn);
+
             StackPanel windowControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             minBtn = new Button
             {
@@ -2640,7 +2738,16 @@ namespace PlayHub
             Grid.SetColumn(searchBorder, 1);
             controlGrid.Children.Add(searchBorder);
 
-            controlBorder.Child = controlGrid;
+            StackPanel controlStack = new StackPanel();
+            controlStack.Children.Add(controlGrid);
+            tagFilterBar = new WrapPanel
+            {
+                Margin = new Thickness(0, 8, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            controlStack.Children.Add(tagFilterBar);
+
+            controlBorder.Child = controlStack;
             Grid.SetRow(controlBorder, 1);
             mainGrid.Children.Add(controlBorder);
 
@@ -3018,6 +3125,20 @@ namespace PlayHub
                 renameInput.CaretBrush = MakeBrush(accent);
             }
 
+            if (updatePillBtn != null)
+            {
+                updatePillBtn.Background = MakeBrush(accent);
+                updatePillBtn.BorderBrush = MakeBrush(accent);
+                updatePillBtn.Foreground = Brushes.White;
+            }
+            if (toastBorder != null)
+            {
+                toastBorder.Background = MakeBrush(tp.MenuBg);
+                toastBorder.BorderBrush = MakeBrush(accent);
+                toastText.Foreground = MakeBrush(tp.TextPrimary);
+            }
+            RefreshTagBar();
+
             ApplySlimScrollBarStyle(tp, accent);
             UpdateRootClip();
 
@@ -3310,6 +3431,12 @@ namespace PlayHub
             addFolderDrawerBtn.Click += (s, e) => AddCustomFolderDialog();
             folderActions.Children.Add(autoOrgBtn);
             folderActions.Children.Add(orgNowBtn);
+            if (HasBlockedPublicDesktopShortcuts())
+            {
+                Button pubAdminBtn = CreatePillOptionButton("Move Public Desktop (Admin)", false, tp, accent);
+                pubAdminBtn.Click += (s, e) => RunPublicDesktopAdminOrganize();
+                folderActions.Children.Add(pubAdminBtn);
+            }
             folderActions.Children.Add(addGameDrawerBtn);
             folderActions.Children.Add(addFolderDrawerBtn);
             settingsContent.Children.Add(folderActions);
@@ -3365,7 +3492,55 @@ namespace PlayHub
                 settingsContent.Children.Add(fRow);
             }
 
-            // 8. Hidden Games Restore (if any)
+            // 8. System Tray & Behavior
+            AddDrawerSectionTitle("BEHAVIOR & COVERS", tp);
+            WrapPanel behWrap = new WrapPanel();
+            Button trayBtn = CreatePillOptionButton(userSettings.ShowTrayIcon ? "Tray Icon: On" : "Tray Icon: Off", userSettings.ShowTrayIcon, tp, accent);
+            trayBtn.Click += (s, e) =>
+            {
+                userSettings.ShowTrayIcon = !userSettings.ShowTrayIcon;
+                SaveSettings();
+                UpdateTrayVisibility();
+                ApplyThemeAndSettings();
+            };
+            Button minLaunchBtn = CreatePillOptionButton(userSettings.MinimizeToTrayOnLaunch ? "Minimize on Launch: On" : "Minimize on Launch: Off", userSettings.MinimizeToTrayOnLaunch, tp, accent);
+            minLaunchBtn.Click += (s, e) =>
+            {
+                userSettings.MinimizeToTrayOnLaunch = !userSettings.MinimizeToTrayOnLaunch;
+                SaveSettings();
+                ApplyThemeAndSettings();
+            };
+            Button fetchCoversBtn = CreatePillOptionButton(userSettings.AutoFetchCovers ? "Auto-Fetch Posters: On" : "Auto-Fetch Posters: Off", userSettings.AutoFetchCovers, tp, accent);
+            fetchCoversBtn.Click += (s, e) =>
+            {
+                userSettings.AutoFetchCovers = !userSettings.AutoFetchCovers;
+                SaveSettings();
+                ApplyThemeAndSettings();
+            };
+            behWrap.Children.Add(trayBtn);
+            behWrap.Children.Add(minLaunchBtn);
+            behWrap.Children.Add(fetchCoversBtn);
+            settingsContent.Children.Add(behWrap);
+
+            // 9. Backup & Updates
+            AddDrawerSectionTitle("BACKUP & UPDATES", tp);
+            WrapPanel buWrap = new WrapPanel();
+            Button exportBtn = CreatePillOptionButton("Export Backup (.zip)", false, tp, accent);
+            exportBtn.Click += (s, e) => ExportProfileBackup();
+            Button importBtn = CreatePillOptionButton("Import Backup (.zip)", false, tp, accent);
+            importBtn.Click += (s, e) => ImportProfileBackup();
+            Button updBtn = CreatePillOptionButton(!string.IsNullOrEmpty(availableUpdateVersion) ? "Update to " + availableUpdateVersion : "Check for Updates", !string.IsNullOrEmpty(availableUpdateVersion), tp, accent);
+            updBtn.Click += (s, e) =>
+            {
+                if (!string.IsNullOrEmpty(availableUpdateVersion)) DownloadAndRunUpdate();
+                else CheckForUpdatesAsync(true);
+            };
+            buWrap.Children.Add(exportBtn);
+            buWrap.Children.Add(importBtn);
+            buWrap.Children.Add(updBtn);
+            settingsContent.Children.Add(buWrap);
+
+            // 10. Hidden Games Restore (if any)
             if (hiddenNames.Count > 0)
             {
                 AddDrawerSectionTitle("HIDDEN ITEMS", tp);
@@ -3380,16 +3555,55 @@ namespace PlayHub
                 settingsContent.Children.Add(restoreBtn);
             }
 
-            // 8. Reset Defaults
+            // 11. Reset Defaults
             Button resetBtn = CreatePillOptionButton("Reset All to Default", false, tp, accent);
             resetBtn.Margin = new Thickness(0, 18, 0, 4);
             resetBtn.Click += (s, e) =>
             {
                 userSettings = new UserSettings();
                 SaveSettings();
+                UpdateTrayVisibility();
                 ApplyThemeAndSettings();
             };
             settingsContent.Children.Add(resetBtn);
+        }
+
+        private void RefreshTagBar()
+        {
+            if (tagFilterBar == null) return;
+            tagFilterBar.Children.Clear();
+            List<string> tags = GetAllDefinedTags();
+            if (tags.Count == 0)
+            {
+                tagFilterBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            tagFilterBar.Visibility = Visibility.Visible;
+            ThemePalette tp = GetActiveTheme();
+            Color accent = GetActiveAccent();
+
+            Button allTagsBtn = CreatePillOptionButton("All Tags", string.IsNullOrEmpty(activeTagFilter), tp, accent);
+            allTagsBtn.Margin = new Thickness(0, 0, 6, 0);
+            allTagsBtn.Padding = new Thickness(9, 4, 9, 4);
+            allTagsBtn.Click += (s, e) => { activeTagFilter = ""; RefreshTagBar(); ApplyFilter(); };
+            tagFilterBar.Children.Add(allTagsBtn);
+
+            foreach (string t in tags)
+            {
+                string tCopy = t;
+                bool active = string.Equals(activeTagFilter, tCopy, StringComparison.OrdinalIgnoreCase);
+                Button tb = CreatePillOptionButton("#" + tCopy, active, tp, accent);
+                tb.Margin = new Thickness(0, 0, 6, 0);
+                tb.Padding = new Thickness(9, 4, 9, 4);
+                tb.Click += (s, e) =>
+                {
+                    activeTagFilter = active ? "" : tCopy;
+                    RefreshTagBar();
+                    ApplyFilter();
+                };
+                tagFilterBar.Children.Add(tb);
+            }
         }
 
         private Button CreateTabButton(string text)
@@ -3469,6 +3683,12 @@ namespace PlayHub
                 if (currentFilter == "Favorites" && !it.IsFavorite) continue;
                 if (currentFilter == "Games" && it.Category != "Games") continue;
                 if (currentFilter == "Launchers" && it.Category != "Launchers") continue;
+
+                if (!string.IsNullOrEmpty(activeTagFilter))
+                {
+                    if (it.Tags == null || !it.Tags.Exists(x => string.Equals(x, activeTagFilter, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                }
 
                 if (!string.IsNullOrEmpty(searchQuery))
                 {
@@ -3580,7 +3800,9 @@ namespace PlayHub
             List<string> parts = new List<string>();
             if (!string.IsNullOrEmpty(item.SourceTag) && item.SourceTag != "Launcher")
                 parts.Add(item.SourceTag.ToUpperInvariant());
-            if (item.PlayCount > 0)
+            if (item.PlaySeconds >= 60)
+                parts.Add(FormatDurationShort(item.PlaySeconds));
+            else if (item.PlayCount > 0)
                 parts.Add(item.PlayCount + "x");
             if (item.LastPlayedTicks > 0)
             {
@@ -3609,12 +3831,24 @@ namespace PlayHub
                 BorderBrush = MakeBrush(tp.CardBorder),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(cardR),
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                AllowDrop = true
             };
+            cardBorder.DragOver += (s, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = DragDropEffects.Copy;
+                    cardBorder.BorderBrush = MakeBrush(accent);
+                }
+            };
+            cardBorder.Drop += (s, e) => HandleCardImageDrop(item, e);
 
             string tip = item.CleanName;
             if (!string.IsNullOrEmpty(item.SourceTag)) tip += "  (" + item.SourceTag + ")";
+            if (item.PlaySeconds >= 60) tip += "\nPlaytime: " + FormatDurationShort(item.PlaySeconds);
             if (item.PlayCount > 0) tip += "\nLaunched " + item.PlayCount + "x";
+            if (item.Tags != null && item.Tags.Count > 0) tip += "\nTags: " + string.Join(", ", item.Tags);
             cardBorder.ToolTip = tip;
 
             Grid cardGrid = new Grid();
@@ -3631,34 +3865,9 @@ namespace PlayHub
                 clipGeom.Freeze();
                 cardGrid.Clip = clipGeom;
 
-                if (item.PosterImage != null)
+                if (item.PosterImage == null)
                 {
-                    Image posterImg = new Image
-                    {
-                        Source = item.PosterImage,
-                        Stretch = Stretch.UniformToFill,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    RenderOptions.SetBitmapScalingMode(posterImg, BitmapScalingMode.HighQuality);
-                    cardGrid.Children.Add(posterImg);
-
-                    // Bottom gradient scrim for readable title over cover art
-                    Border scrim = new Border
-                    {
-                        VerticalAlignment = VerticalAlignment.Bottom,
-                        Height = 76,
-                        IsHitTestVisible = false,
-                        Background = new LinearGradientBrush(
-                            Color.FromArgb(0, 8, 9, 16),
-                            Color.FromArgb(235, 8, 9, 16),
-                            90)
-                    };
-                    cardGrid.Children.Add(scrim);
-                }
-                else
-                {
-                    // Stylized poster card for non-Steam / custom games without poster image
+                    // Stylized poster card fallback for games awaiting cover fetch or without poster art
                     Border gradBg = new Border
                     {
                         IsHitTestVisible = false,
@@ -3683,6 +3892,36 @@ namespace PlayHub
                     cardGrid.Children.Add(centerIcon);
                 }
 
+                Image posterImg = new Image
+                {
+                    Source = item.PosterImage,
+                    Stretch = Stretch.UniformToFill,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = item.PosterImage != null ? Visibility.Visible : Visibility.Collapsed
+                };
+                RenderOptions.SetBitmapScalingMode(posterImg, BitmapScalingMode.HighQuality);
+                item.PosterImageControl = posterImg;
+                cardGrid.Children.Add(posterImg);
+
+                if (item.PosterImage == null && userSettings.AutoFetchCovers && item.Category == "Games")
+                {
+                    QueueBackgroundCoverFetch(item);
+                }
+
+                // Bottom gradient scrim for readable title over cover art
+                Border scrim = new Border
+                {
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Height = 76,
+                    IsHitTestVisible = false,
+                    Background = new LinearGradientBrush(
+                        Color.FromArgb(0, 8, 9, 16),
+                        Color.FromArgb(item.PosterImage != null ? (byte)235 : (byte)150, 8, 9, 16),
+                        90)
+                };
+                cardGrid.Children.Add(scrim);
+
                 StackPanel bottomInfo = new StackPanel
                 {
                     VerticalAlignment = VerticalAlignment.Bottom,
@@ -3700,16 +3939,19 @@ namespace PlayHub
                     MaxHeight = 34,
                     LineHeight = 15
                 };
+                item.PosterTitleTextBlock = posterLabel;
                 bottomInfo.Children.Add(posterLabel);
                 if (!string.IsNullOrEmpty(metaText))
                 {
-                    bottomInfo.Children.Add(new TextBlock
+                    TextBlock metaBlk = new TextBlock
                     {
                         Text = metaText,
                         FontSize = 9.5,
                         Foreground = item.PosterImage != null ? MakeBrush(Color.FromRgb(203, 213, 225)) : MakeBrush(tp.TextMuted),
                         Margin = new Thickness(0, 2, 0, 0)
-                    });
+                    };
+                    item.PosterMetaTextBlock = metaBlk;
+                    bottomInfo.Children.Add(metaBlk);
                 }
                 cardGrid.Children.Add(bottomInfo);
             }
@@ -3842,6 +4084,9 @@ namespace PlayHub
             MenuItem mRename = CreateThemedMenuItem("Rename...", FontWeights.Normal, tp);
             mRename.Click += (s, e) => OpenRenameDialog(item);
 
+            MenuItem mTags = CreateThemedMenuItem("Tags / Collections...", FontWeights.Normal, tp);
+            mTags.Click += (s, e) => OpenTagsDialog(item);
+
             MenuItem mChangeIcon = CreateThemedMenuItem("Change Icon...", FontWeights.Normal, tp);
             mChangeIcon.Click += (s, e) => ChangeCustomIcon(item);
 
@@ -3870,6 +4115,7 @@ namespace PlayHub
             menu.Items.Add(mAdmin);
             menu.Items.Add(CreateThemedSeparator(tp));
             menu.Items.Add(mFav);
+            menu.Items.Add(mTags);
             menu.Items.Add(mFolder);
             menu.Items.Add(mCopy);
             menu.Items.Add(CreateThemedSeparator(tp));
@@ -4280,7 +4526,8 @@ namespace PlayHub
             {
                 bool isProtocol = !string.IsNullOrEmpty(item.Path) &&
                     (item.Path.StartsWith("steam://", StringComparison.OrdinalIgnoreCase) ||
-                     item.Path.StartsWith("com.epicgames.launcher://", StringComparison.OrdinalIgnoreCase));
+                     item.Path.StartsWith("com.epicgames.launcher://", StringComparison.OrdinalIgnoreCase) ||
+                     item.Path.StartsWith("uplay://", StringComparison.OrdinalIgnoreCase));
 
                 ProcessStartInfo psi = new ProcessStartInfo();
                 if (asAdmin && isProtocol && !string.IsNullOrEmpty(item.TargetPath) && File.Exists(item.TargetPath))
@@ -4292,19 +4539,29 @@ namespace PlayHub
                 else
                 {
                     psi.FileName = item.Path;
+                    if (!string.IsNullOrEmpty(item.LaunchArgs)) psi.Arguments = item.LaunchArgs;
                     psi.UseShellExecute = true;
                     if (asAdmin && !isProtocol)
                     {
                         psi.Verb = "runas";
                     }
                 }
-                Process.Start(psi);
+                Process launched = Process.Start(psi);
 
                 item.PlayCount++;
                 item.LastPlayedTicks = DateTime.UtcNow.Ticks;
                 playCounts[item.BaseName] = item.PlayCount;
                 lastPlayedMap[item.BaseName] = item.LastPlayedTicks;
                 SaveStats();
+
+                bool minimized = false;
+                if (userSettings.MinimizeToTrayOnLaunch && item.Category == "Games")
+                {
+                    MinimizeToTray();
+                    minimized = true;
+                }
+                StartSessionMonitor(item, launched, minimized);
+
                 if (userSettings.ShowMeta || userSettings.SortMode == "RecentlyPlayed" || userSettings.SortMode == "MostPlayed")
                 {
                     ApplyFilter();

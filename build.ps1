@@ -2,6 +2,8 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $srcApp = Join-Path $root "src\PlayHub.cs"
+$srcStores = Join-Path $root "src\PlayHub.Stores.cs"
+$srcServices = Join-Path $root "src\PlayHub.Services.cs"
 $srcSetup = Join-Path $root "src\PlayHubInstaller.cs"
 $icon = Join-Path $root "assets\games.ico"
 $releaseDir = Join-Path $root "release"
@@ -20,8 +22,8 @@ $xaml = "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Xaml\v4.0_4.0.0.0__b7
 Write-Output "[1/2] Compiling PlayHub.exe..."
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /win32icon:"$icon" /out:"$outExe" `
     /r:"$pf" /r:"$wb" /r:"$pc" /r:"$xaml" `
-    /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.CSharp.dll `
-    "$srcApp"
+    /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:Microsoft.CSharp.dll `
+    "$srcApp" "$srcStores" "$srcServices"
 
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outExe)) {
     throw "PlayHub.exe compilation failed with exit code $LASTEXITCODE"

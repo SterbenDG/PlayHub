@@ -5,14 +5,20 @@ PlayHub is a fast, native Windows WPF game launcher designed to organize all you
 ## Features
 
 - **Automatic Library Discovery, Desktop Organizer & Live Watching**
-  - Automatically scans **Steam** libraries (`libraryfolders.vdf` & `appmanifest_*.acf`) and **Epic Games** manifests.
-  - **Auto-Organize Desktop:** automatically detects game & launcher shortcuts (`.lnk` / `.url`) on your Desktop and moves them cleanly into `Desktop\Games` and `Desktop\Launchers` (leaving normal apps untouched), both during setup and in real time when new games are installed.
-  - Scans `Desktop\Games`, `Desktop\Launchers`, plus your own **custom games & folders** (`+ Add`).
+  - Automatically discovers installed games from **Steam** (`libraryfolders.vdf` & `appmanifest_*.acf`), **Epic Games**, **GOG Galaxy**, **Xbox / Game Pass** (`XboxGames`), **Ubisoft Connect**, **EA App / Origin**, and **Riot Games**.
+  - **Auto-Organize Desktop:** automatically detects game & launcher shortcuts (`.lnk` / `.url`) on your Desktop and moves them cleanly into `Desktop\Games` and `Desktop\Launchers` (leaving normal apps untouched), both during setup and in real time when new games are installed (plus optional UAC import for `Public\Desktop`).
+  - Scans `Desktop\Games`, `Desktop\Launchers`, plus your own **custom games & folders** (`+ Add` or **Drag & Drop**).
   - Live `FileSystemWatcher` updates the grid automatically when you install or add new games.
   - Filters out redistributables, runtimes, DLC manifests, and duplicates automatically.
-- **High-Resolution Icons & Poster / Cover View**
+- **High-Resolution Icons, Posters & Auto-Cover Fetch**
   - Native WPF `IconBitmapDecoder` + `128x128` executable icon extraction (zero static/noise artifacts on GOG/modern icons).
-  - Toggle between **Icons Grid** and **Posters / Covers** (automatically loads Steam `library_600x900.jpg` / `library_capsule.jpg` vertical art).
+  - Toggle between **Icons Grid** and **Posters / Covers** (loads Steam `librarycache`, local store covers, and automatically fetches missing vertical covers in the background).
+  - **Drag & Drop Images:** drop any `.png` / `.jpg` / `.ico` onto a card to update its icon or poster immediately.
+- **Playtime Tracking, Tags & System Tray**
+  - Tracks total **Playtime** across all games/stores and sorts by `A-Z`, `★ First`, `Recent`, and `Most Played`.
+  - **Custom Tags / Collections:** organize games into `#Co-op`, `#RPG`, `#Backlog`, or custom tags with quick filter pills.
+  - **System Tray & Auto-Minimize:** minimizes cleanly to the tray when launching a game and restores automatically when you finish playing.
+  - **Profile Backup & GitHub Auto-Updates:** 1-click `.zip` export/import of settings, favorites, tags, stats, and custom covers, plus built-in update checks against GitHub Releases.
 - **Deep Customization (`⚙ Customize`)**
   - **6 Built-in Themes:** Midnight Purple, Cyber Neon, Crimson Ember, Emerald Matrix, Oceanic Blue, Nordic Light.
   - **Custom Accent Colors**, **Card Size** (`Compact`, `Medium`, `Large`), **Corner Style** (`Sharp`, `Rounded`, `Pill`), and **Window Transparency / Wallpaper Background**.
